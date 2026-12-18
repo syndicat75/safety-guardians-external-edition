@@ -1,0 +1,52 @@
+rules_version = '2';
+// Safety Guardians External Edition — Cloud Storage Security Rules
+//  - Firestore 기본 데이터베이스 "(default)" 의 users/{uid} 프로필로 권한을 판단합니다.
+//  - 프로필은 관리자가 등록한 user_accounts 계정과 연결된 경우에만 생성될 수 있습니다 (firestore.rules 참고).
+//  - Storage 를 사용하지 않는 경우(무료 Spark 요금제 등) 이 파일은 배포하지 않아도 됩니다.
+service firebase.storage {
+  match /b/{bucket}/o {
+
+    function profile() {
+      return firestore.get(/databases/(default)/documents/users/$(request.auth.uid)).data;
+    }
+    function isActiveMember() {
+      return request.auth != null
+        && firestore.exists(/databases/(default)/documents/users/$(request.auth.uid))
+        && profile().get('isActive', false) == true;
+    }
+    function isAdmin() {
+      return isActiveMember() && profile().get('role', '') in ['admin', 'super_admin'];
+    }
+    function belongsToSite(siteId) {
+      return isActiveMember() && (
+        profile().get('siteId', '') == siteId
+        || profile().get('workplaceId', '') == siteId
+        || profile().get('plantId', '') == siteId
+        || profile().get('canonicalWorkplaceId', '') == siteId
+        || ('W' + profile().get('canonicalWorkplaceId', '')) == siteId
+        || ('W0' + profile().get('canonicalWorkplaceId', '')) == siteId
+      );
+    }
+    function smallFile() {
+      return request.resource == null || request.resource.size < 15 * 1024 * 1024;
+    }
+
+    // 1. 재해사고 현장 사진
+    match /accidents/{siteId}/{allPaths=**} {
+      allow read: if isAdmin() || belongsToSite(siteId);
+      allow write: if (isAdmin() || belongsToSite(siteId)) && smallFile();
+    }
+
+    // 2. 자체점검 서명
+    match /self-inspections/signatures/{siteId}/{allPaths=**} {
+      allow read: if isAdmin() || belongsToSite(siteId);
+      allow write: if (isAdmin() || belongsToSite(siteId)) && smallFile();
+    }
+
+    // 3. 그 밖의 첨부 (안전일정 첨부, 데이터 관리 백업 등): 활성 구성원만
+    match /{allPaths=**} {
+      allow read: if isActiveMember();
+      allow write: if isActiveMember() && smallFile();
+    }
+  }
+}

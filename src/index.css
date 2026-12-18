@@ -1,0 +1,892 @@
+/**
+ * @file index.css
+ * @description 글로벌 안전보건 시스템의 스타일 및 테마 정의 파일입니다.
+ *             Tailwind CSS v4 기반의 변수 설정 및 전반적인 가독성 제고를 위한 
+ *             기본 글자 폰트 스케일링(html { font-size: 106.25% })을 처리합니다.
+ */
+
+@import url('https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/static/pretendard.min.css');
+@import url('https://cdn.jsdelivr.net/gh/sun-font/SUIT/fonts/SUIT.css');
+@import url('https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@300;400;500;600;700;800;900&family=JetBrains+Mono:wght@400;500;600&display=swap');
+@import "tailwindcss";
+@import "./styles/font-scale.css";
+
+/* 전반적인 가독성 제고를 위해 기본 루트 폰트 크기 6.25% 스케일링 상향 */
+html {
+  font-size: 106.25%; /* 기본 16px -> 17px 변경으로 모든 rem 단위 비례 확대 */
+  letter-spacing: -0.01em; /* 한글 가독성을 최우선으로 고려한 자간 설정 */
+}
+
+body {
+  font-family: "Pretendard", "SUIT", "Noto Sans KR", system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  line-height: 1.55;
+  font-size: calc(1rem * var(--font-scale, 1)); /* 클래스 없는 본문 글자도 배율 적용 (기본 1rem = 기존과 동일) */
+}
+
+/* 숫자 날짜 등의 가독성을 획기적으로 올리는 고화질 폰트 자간 정렬 지원 */
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* 글자 크기 조절(노안 지원): 화면 상단 「가−/가+」 버튼이 --font-scale 값을 바꿉니다. (기본 1 = 기존과 동일) */
+:root {
+  --font-scale: 1;
+}
+@media print {
+  :root { --font-scale: 1 !important; } /* 인쇄물은 항상 원래 크기 */
+}
+
+@theme {
+  /* rem 기반 글자 크기(text-xs ~ text-3xl)에 글자 배율 적용. 여백·레이아웃 크기는 바꾸지 않습니다. */
+  --text-xs: calc(0.75rem * var(--font-scale, 1));
+  --text-sm: calc(0.875rem * var(--font-scale, 1));
+  --text-base: calc(1rem * var(--font-scale, 1));
+  --text-lg: calc(1.125rem * var(--font-scale, 1));
+  --text-xl: calc(1.25rem * var(--font-scale, 1));
+  --text-2xl: calc(1.5rem * var(--font-scale, 1));
+  --text-3xl: calc(1.875rem * var(--font-scale, 1));
+  --font-sans: "Pretendard", "SUIT", "Noto Sans KR", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-display: "SUIT", "Pretendard", sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, monospace;
+}
+
+/* 추가적인 부드러운 애니메이션 및 Bento Grid 전용 헬퍼 클래스 */
+@layer utilities {
+  .animate-fade-in {
+    animation: fadeIn 0.4s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  }
+}
+
+@keyframes fadeIn {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+/* 화면 전용 모드에서 print-root 자체는 허용하되, 내부의 인쇄전용(.print-only) 객체만 은닉 */
+#print-root {
+  display: block;
+}
+.print-only {
+  display: none !important;
+}
+
+/* 프린트 시 한글 가독성 및 레이아웃 유지 */
+@media print {
+  /* 만약 모달 인쇄 모드(print-modal-open)가 바디에 활성화되어 있으면, 
+     체크리스트 대장 등 화면 전체(#root)를 인쇄에서 완벽히 차단하고 은닉하여 
+     1페이지 처음에 대장이 섞여 나오는 문제를 원천 차단합니다. */
+  body.print-modal-open #root,
+  body.print-modal-open .app-shell {
+    display: none !important;
+    height: 0 !important;
+    width: 0 !important;
+    overflow: hidden !important;
+    margin: 0 !important;
+    padding: 0 !important;
+  }
+
+  /* 1. 용지 및 기본 레이아웃 제어 */
+  @page {
+    size: A4 portrait;
+    margin: 15mm 12mm 20mm 12mm;
+  }
+
+  /* 2. 화면 전용 요소 완전히 숨기기 */
+  aside,
+  header,
+  footer,
+  button,
+  input,
+  select,
+  iframe,
+  .no-print,
+  .print-hidden,
+  .print\:hidden,
+  #sidebar-root-aside,
+  #sidebar-mobile-backdrop,
+  #global-toast-notification-banner,
+  #firestore-quota-exceeded-warning-banner,
+  #comprehensive-report-loading,
+  #comprehensive-report-empty,
+  #comprehensive-report-no-full,
+  [class*="no-print"] {
+    display: none !important;
+    height: 0 !important;
+    width: 0 !important;
+    overflow: hidden !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    border: none !important;
+    box-shadow: none !important;
+  }
+
+  /* 사이드바 너비 밀림 방지 - 인쇄 시 모든 왼쪽/오른쪽 레이아웃 패딩 강제 제거 */
+  [class*="lg:pl-"],
+  [class*="pl-"] {
+    padding-left: 0 !important;
+    padding-right: 0 !important;
+  }
+
+  /* 3. html 및 body 리셋 - 스크롤바 비활성화 및 흰색 배경 강제 */
+  html, body {
+    width: 100% !important;
+    height: auto !important;
+    min-height: auto !important;
+    overflow: visible !important;
+    background: #ffffff !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+    font-size: 10pt !important;
+    font-family: "Pretendard", "Noto Sans KR", sans-serif !important;
+    line-height: 1.5 !important;
+    color: #000000 !important;
+  }
+
+  /* 4. 부모 레이아웃 전원 무력화 (Flex, Grid, Sticky, Fixed, Overflow-y 완전 대처) */
+  #root,
+  .min-h-screen,
+  .flex,
+  .flex-col,
+  .flex-1,
+  .transition-all,
+  main,
+  #content-screen-boundary,
+  #comprehensive-report-root,
+  #action-plan-main-container,
+  .grid,
+  .space-y-6,
+  .report-container {
+    display: block !important;
+    position: static !important;
+    width: 100% !important;
+    height: auto !important;
+    min-height: auto !important;
+    max-height: none !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    overflow: visible !important;
+    transform: none !important;
+    scale: none !important;
+    border: none !important;
+    box-shadow: none !important;
+    border-radius: 0 !important;
+    background: transparent !important;
+  }
+
+  /* 5. 인쇄 전용 및 공통 인쇄 컨테이너 활성화 */
+  #print-root,
+  .print-only,
+  #printable-report-area,
+  #printable-action-plan-area,
+  #comprehensive-report-main-container {
+    display: block !important;
+    position: relative !important;
+    width: 100% !important;
+    max-width: 190mm !important; /* A4 가로폭 기준 세이프 마진 */
+    height: auto !important;
+    min-height: auto !important;
+    overflow: visible !important;
+    background: #ffffff !important;
+    color: #000000 !important;
+    margin: 0 auto !important;
+    padding: 0 !important;
+    border: none !important;
+    box-shadow: none !important;
+    border-radius: 0 !important;
+  }
+
+  /* 6. 인쇄 시 가막새 및 잘림 방지 규칙 */
+  .print-break, .page-break {
+    page-break-after: always !important;
+    break-after: page !important;
+    display: block !important;
+    height: 0 !important;
+    border: none !important;
+  }
+
+  .avoid-break {
+    page-break-inside: avoid !important;
+    break-inside: avoid !important;
+  }
+
+  /* 7. 테이블 레이아웃 자동 축소 및 줄바꿈 최적화 */
+  table {
+    page-break-inside: auto !important;
+    width: 100% !important;
+    max-width: 190mm !important;
+    table-layout: fixed !important;
+    border-collapse: collapse !important;
+    word-break: break-all !important;
+    word-wrap: break-word !important;
+  }
+
+  tr, td, th {
+    page-break-inside: avoid !important;
+    break-inside: avoid !important;
+    word-break: break-all !important;
+    overflow-wrap: break-word !important;
+  }
+
+  thead {
+    display: table-header-group !important;
+  }
+}
+
+/* ==========================================
+   [서명 날인 이미지 중앙 정렬 보정 필터]
+   화면 및 인쇄 미리보기/PDF 저장 시 서명 쏠림 현상을 원천 방지합니다.
+   ========================================== */
+.signature-cell, td.signature-cell {
+  text-align: center !important;
+  vertical-align: middle !important;
+}
+
+.signature-image-wrap {
+  display: block !important;
+  text-align: center !important;
+  margin: 0 auto !important;
+  width: 100% !important;
+}
+
+.signature-image {
+  display: inline-block !important;
+  vertical-align: middle !important;
+  margin: 0 auto !important;
+  max-height: 40px !important;
+  object-fit: contain !important;
+}
+
+@media print {
+  .signature-cell, td.signature-cell {
+    text-align: center !important;
+    vertical-align: middle !important;
+  }
+  
+  .signature-image-wrap {
+    display: block !important;
+    text-align: center !important;
+    margin: 0 auto !important;
+    width: 100% !important;
+  }
+  
+  .signature-image {
+    display: inline-block !important;
+    vertical-align: middle !important;
+    margin: 0 auto !important;
+    max-height: 40px !important;
+    object-fit: contain !important;
+  }
+}
+
+/* ==========================================
+   [점검 현장 실물 증빙 도판 (Photo Gallery) 인쇄/화면 최적화 CSS]
+   ========================================== */
+
+/* 화면용 스타일 (기존 UI 호환성 준수) */
+.photo-screen-gallery {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+@media (min-width: 768px) {
+  .photo-screen-gallery {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+/* 인쇄용/PDF 전용 지면 규격 및 그리드 제어 */
+@media print {
+  .photo-gallery-print-page {
+    width: 190mm !important;
+    min-height: 277mm !important;
+    padding: 0 !important;
+    margin: 0 auto 10mm auto !important;
+    break-after: page !important;
+    page-break-after: always !important;
+    display: block !important;
+  }
+
+  .photo-gallery-print-page:last-child {
+    break-after: auto !important;
+    page-break-after: auto !important;
+    margin-bottom: 0 !important;
+  }
+
+  .photo-gallery-print-page .section-title {
+    font-size: 14px !important;
+    font-weight: 800 !important;
+    margin: 0 0 6mm 0 !important;
+    padding-left: 3mm !important;
+    border-left: 3px solid #4f46e5 !important;
+    color: #1e293b !important;
+  }
+
+  .photo-print-grid {
+    display: grid !important;
+    grid-template-columns: repeat(2, 1fr) !important;
+    grid-template-rows: repeat(3, 1fr) !important;
+    gap: 6mm !important;
+    width: 100% !important;
+    height: 245mm !important;
+    min-height: 245mm !important;
+  }
+
+  .photo-print-card {
+    margin: 0 !important;
+    padding: 3mm !important;
+    border: 1px solid #d8dee9 !important;
+    border-radius: 4mm !important;
+    background: #ffffff !important;
+    break-inside: avoid !important;
+    page-break-inside: avoid !important;
+    display: flex !important;
+    flex-direction: column !important;
+    height: 75mm !important; /* 3행 배치 시 각 행 높이 균등 고정 */
+    box-sizing: border-box !important;
+  }
+
+  .photo-print-image-wrap {
+    flex: 1 1 auto !important;
+    width: 100% !important;
+    height: 60mm !important; /* 이미지 고정 영역 보장 */
+    min-height: 0 !important;
+    display: flex !important;
+    align-items: center !important;
+    justify-content: center !important;
+    overflow: hidden !important;
+    background: #f8fafc !important; /* 원치않는 암색 배경 제거 */
+    border-radius: 3mm !important;
+    border: 1px solid #f1f5f9 !important;
+  }
+
+  .photo-print-image-wrap img,
+  .photo-print-image-wrap img.signature-image {
+    width: 100% !important;
+    height: 100% !important;
+    max-width: 100% !important;
+    max-height: 100% !important;
+    object-fit: contain !important; /* 원본 비율 유지 */
+    display: block !important;
+    margin: 0 auto !important;
+  }
+
+  .photo-print-card figcaption {
+    flex: 0 0 auto !important;
+    margin-top: 2.5mm !important;
+    text-align: center !important;
+    font-size: 11px !important;
+    font-weight: 800 !important;
+    color: #334155 !important;
+    line-height: 1.3 !important;
+    white-space: nowrap !important;
+    overflow: hidden !important;
+    text-overflow: ellipsis !important;
+  }
+}
+
+/* ==========================================
+   [재해사고 조사대장/보고서 공통 인쇄용 하단 문서정보 CSS]
+   ========================================== */
+.print-document-footer {
+  display: none !important;
+}
+
+@media print {
+  .print-document-footer {
+    display: grid !important;
+    position: fixed !important;
+    left: 12mm !important;
+    right: 12mm !important;
+    bottom: 6mm !important;
+
+    grid-template-columns: 1fr 1fr 1fr !important;
+    align-items: center !important;
+
+    font-size: 9.5pt !important;
+    font-weight: 500 !important;
+    line-height: 1.2 !important;
+    color: #000000 !important;
+    font-family: "Pretendard", sans-serif !important;
+    border-top: none !important;
+    z-index: 9999 !important;
+  }
+
+  .print-footer-left {
+    text-align: left !important;
+    white-space: nowrap !important;
+  }
+
+  .print-footer-center {
+    text-align: center !important;
+    white-space: nowrap !important;
+    font-weight: 700 !important;
+  }
+
+  .print-footer-right {
+    text-align: right !important;
+    white-space: nowrap !important;
+  }
+
+  /* 본문 영역 아래 푸터와 겹치지 않도록 break-inside 방지 및 강제 정렬 */
+  .accident-approval-section,
+  .accident-photo-item,
+  .accident-section,
+  .print-document-section {
+    break-inside: avoid !important;
+    page-break-inside: avoid !important;
+  }
+
+  /* 재해사고 상세 정보 모달 인쇄용 강제 리셋 */
+  #accident-detail-overlay {
+    position: static !important;
+    display: block !important;
+    background: transparent !important;
+    backdrop-filter: none !important;
+    padding: 0 !important;
+    z-index: auto !important;
+  }
+
+  #accident-detail-overlay > div {
+    border: none !important;
+    box-shadow: none !important;
+    max-width: 100% !important;
+    max-height: none !important;
+    height: auto !important;
+    overflow: visible !important;
+    background: #ffffff !important;
+  }
+}
+
+/* ==========================================
+   [재해사고 조사대장 전용 정밀 인쇄용 스타일시트]
+   ========================================== */
+.accident-print-document {
+  display: none;
+}
+
+@media print {
+  /* 인쇄 시 화면용 상세 내용 가려주기 */
+  body.print-modal-open #accident-detail-overlay > div > div:not(.accident-print-document) {
+    display: none !important;
+    height: 0 !important;
+    width: 0 !important;
+    overflow: hidden !important;
+  }
+
+  .accident-print-document {
+    display: block !important;
+    width: 190mm !important;
+    margin: 0 auto !important;
+    background: #ffffff !important;
+    color: #000000 !important;
+    font-family: "Pretendard", "Noto Sans KR", "Malgun Gothic", sans-serif !important;
+  }
+
+  .accident-print-page {
+    width: 190mm !important;
+    min-height: 265mm !important;
+    height: auto !important;
+    overflow: visible !important;
+    page-break-after: always !important;
+    break-after: page !important;
+    position: relative !important;
+    display: flex !important;
+    flex-direction: column !important;
+    justify-content: space-between !important;
+    box-sizing: border-box !important;
+    background: #ffffff !important;
+    color: #000000 !important;
+  }
+
+  .accident-print-document,
+  .accident-print-page,
+  .accident-print-page-content,
+  .accident-print-section {
+    overflow: visible !important;
+  }
+
+  .accident-print-page-content {
+    padding-bottom: 16mm !important;
+    display: block !important;
+    overflow: visible !important;
+  }
+
+  .accident-print-injury-info,
+  .accident-print-accident-type {
+    break-inside: avoid !important;
+    page-break-inside: avoid !important;
+  }
+
+  .accident-print-injury-info {
+    break-after: auto !important;
+  }
+
+  .accident-print-accident-type {
+    break-before: auto !important;
+  }
+
+  .accident-print-page:last-child {
+    page-break-after: auto !important;
+    break-after: auto !important;
+  }
+
+  .accident-print-table {
+    width: 100% !important;
+    border-collapse: collapse !important;
+    border: 1px solid #000000 !important;
+    margin: 0 !important;
+    table-layout: fixed !important;
+  }
+
+  .accident-print-table th,
+  .accident-print-table td {
+    border: 1px solid #000000 !important;
+    padding: 5px 6px !important;
+    vertical-align: middle !important;
+    word-break: break-all !important;
+    overflow-wrap: anywhere !important;
+    box-sizing: border-box !important;
+    color: #000000 !important;
+  }
+
+  .accident-print-table th {
+    background-color: #f1f5f9 !important;
+    font-weight: 800 !important;
+  }
+
+  .accident-print-table-mini {
+    border-collapse: collapse !important;
+    border: 1px solid #000000 !important;
+    margin: 0 !important;
+    color: #000000 !important;
+    table-layout: fixed !important;
+  }
+
+  .accident-print-table-mini th,
+  .accident-print-table-mini td {
+    border: 1px solid #000000 !important;
+    padding: 2px 4px !important;
+    box-sizing: border-box !important;
+  }
+
+  .accident-print-section {
+    break-inside: avoid !important;
+    page-break-inside: avoid !important;
+    margin-bottom: 6mm !important;
+  }
+
+  .accident-print-footer {
+    position: fixed !important;
+    left: 10mm !important;
+    right: 10mm !important;
+    bottom: 5mm !important;
+    display: grid !important;
+    grid-template-columns: 1fr 1fr 1fr !important;
+    align-items: center !important;
+    min-height: 7mm !important;
+    padding-top: 1.5mm !important;
+    border-top: 1px solid #000000 !important;
+    background: #ffffff !important;
+    color: #000000 !important;
+    font-size: 8.5pt !important;
+    line-height: 1.2 !important;
+    z-index: 20 !important;
+    box-sizing: border-box !important;
+  }
+
+  .accident-print-footer-left {
+    text-align: left !important;
+    white-space: nowrap !important;
+  }
+
+  .accident-print-footer-center {
+    text-align: center !important;
+    white-space: nowrap !important;
+    font-weight: bold !important;
+  }
+
+  .accident-print-footer-right {
+    text-align: right !important;
+    white-space: nowrap !important;
+  }
+
+  .accident-print-system-info {
+    margin-bottom: 12mm !important;
+    break-inside: avoid !important;
+    page-break-inside: avoid !important;
+  }
+
+  /* 재해현장 사진 격자 레이아웃 정식 A4화 */
+  .accident-print-photo-grid {
+    display: grid !important;
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+    gap: 6mm !important;
+    align-items: start !important;
+    margin-top: 2mm !important;
+  }
+  .accident-print-photo-grid.single-photo {
+    grid-template-columns: minmax(0, 1fr) !important;
+    max-width: 90mm !important;
+    margin: 0 auto !important;
+  }
+  .accident-print-photo-item {
+    break-inside: avoid !important;
+    page-break-inside: avoid !important;
+    border: 1px solid #000000 !important;
+    padding: 3mm !important;
+    background-color: #ffffff !important;
+    display: flex !important;
+    flex-direction: column !important;
+    box-sizing: border-box !important;
+    border-radius: 4px !important;
+  }
+  .accident-print-photo-image {
+    display: block !important;
+    width: auto !important;
+    max-width: 100% !important;
+    height: auto !important;
+    max-height: 80mm !important;
+    margin: 0 auto !important;
+    object-fit: contain !important;
+    border: 1px solid #e2e8f0 !important;
+  }
+  .accident-print-photo-caption {
+    margin-top: 2mm !important;
+    font-size: 8.5pt !important;
+    line-height: 1.35 !important;
+    text-align: center !important;
+    word-break: keep-all !important;
+    overflow-wrap: anywhere !important;
+    font-weight: bold !important;
+    color: #000000 !important;
+  }
+}
+
+/* 화면 미리보기 상에서도 위 인쇄 레이아웃과 일치시키는 전역 CSS 매핑 */
+.accident-print-photo-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6mm;
+  align-items: start;
+  margin-top: 2mm;
+}
+.accident-print-photo-grid.single-photo {
+  grid-template-columns: minmax(0, 1fr);
+  max-width: 90mm;
+  margin: 0 auto;
+}
+.accident-print-photo-item {
+  break-inside: avoid;
+  page-break-inside: avoid;
+  border: 1px solid #000000;
+  padding: 3mm;
+  background-color: #ffffff;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  border-radius: 4px;
+}
+.accident-print-photo-image {
+  display: block;
+  width: auto;
+  max-width: 100%;
+  height: auto;
+  max-height: 80mm;
+  margin: 0 auto;
+  object-fit: contain;
+  border: 1px solid #e2e8f0;
+}
+.accident-print-photo-caption {
+  margin-top: 2mm;
+  font-size: 8.5pt;
+  line-height: 1.35;
+  text-align: center;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+  font-weight: bold;
+  color: #000000;
+}
+
+/* ==========================================
+   [사업장 자체점검 전용 인쇄 및 PDF 저장 CSS]
+   ========================================== */
+@media print {
+  body.print-modal-open #root {
+    display: none !important;
+  }
+
+  body.print-modal-open #print-root {
+    display: block !important;
+    visibility: visible !important;
+    opacity: 1 !important;
+    position: static !important;
+    width: 100% !important;
+    height: auto !important;
+    overflow: visible !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    background: #ffffff !important;
+  }
+
+  #self-inspection-print-document,
+  #printable-self-inspection-area,
+  .daily-log-print-document,
+  #printable-daily-log-area {
+    display: block !important;
+    visibility: visible !important;
+    opacity: 1 !important;
+    position: static !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    height: auto !important;
+    max-height: none !important;
+    overflow: visible !important;
+    margin: 0 auto !important;
+    padding: 0 !important;
+    box-shadow: none !important;
+    background: #ffffff !important;
+    color: #000000 !important;
+  }
+
+  #self-inspection-print-document *,
+  #printable-self-inspection-area *,
+  .daily-log-print-document *,
+  #printable-daily-log-area * {
+    visibility: visible !important;
+    opacity: 1 !important;
+  }
+
+  body.print-portrait @page {
+    size: A4 portrait;
+    margin: 10mm 12mm 10mm 12mm;
+  }
+
+  body.print-landscape @page {
+    size: A4 landscape;
+    margin: 10mm 10mm 10mm 10mm;
+  }
+
+  body.print-a3-landscape @page {
+    size: A3 landscape;
+    margin: 8mm 8mm 8mm 8mm;
+  }
+
+  /* 예산관리 전용 인쇄 루트 노드 활성화 */
+  body.print-modal-open #budget-print-root {
+    display: block !important;
+    visibility: visible !important;
+    opacity: 1 !important;
+    position: absolute !important;
+    left: 0 !important;
+    top: 0 !important;
+    width: 100% !important;
+    height: auto !important;
+    overflow: visible !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    background: #ffffff !important;
+  }
+
+  body.print-modal-open #budget-print-root * {
+    visibility: visible !important;
+    opacity: 1 !important;
+  }
+
+  .avoid-break {
+    page-break-inside: avoid !important;
+    break-inside: avoid !important;
+  }
+
+  .page-break {
+    page-break-before: always !important;
+    break-before: page !important;
+  }
+}
+
+/* ==========================================
+   [경영진 대시보드 전용 A4 가로 인쇄 CSS]
+   ========================================== */
+@media print {
+  body.print-executive-mode {
+    background: #ffffff !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  body.print-executive-mode #root,
+  body.print-executive-mode .app-shell {
+    display: none !important;
+    height: 0 !important;
+    width: 0 !important;
+    overflow: hidden !important;
+    margin: 0 !important;
+    padding: 0 !important;
+  }
+
+  body.print-executive-mode #executive-report-print-root {
+    display: block !important;
+    visibility: visible !important;
+    opacity: 1 !important;
+    position: static !important;
+    width: 100% !important;
+    height: auto !important;
+    overflow: visible !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    background: #ffffff !important;
+  }
+
+  body.print-executive-mode #executive-report-print-root * {
+    visibility: visible !important;
+    opacity: 1 !important;
+  }
+
+  body.print-executive-mode @page {
+    size: A4 landscape;
+    margin: 0;
+  }
+
+  .executive-report-page {
+    width: 297mm !important;
+    height: 210mm !important;
+    min-height: 210mm !important;
+    max-height: 210mm !important;
+    box-sizing: border-box !important;
+    padding: 10mm 12mm 12mm 12mm !important;
+    margin: 0 !important;
+    overflow: hidden !important;
+    background: #ffffff !important;
+    color: #111827 !important;
+    page-break-after: always !important;
+    break-after: page !important;
+    position: relative !important;
+    display: flex !important;
+    flex-direction: column !important;
+    justify-content: space-between !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  .executive-report-page:last-child {
+    page-break-after: auto !important;
+    break-after: auto !important;
+  }
+}
+
+
+
+
+
+

@@ -1,0 +1,1251 @@
+rules_version = '2';
+// ============================================================================
+// Safety Guardians External Edition — Firestore Security Rules
+//  - 하드코딩된 관리자 이메일이 없습니다. 최고관리자는 최초 설치 절차로만 생성됩니다.
+//    (Firebase 콘솔에서 system_bootstrap/owner {email} 문서 생성 → 해당 Google 계정으로 설치 마법사 실행)
+//  - 관리자 = user_accounts 의 admin 역할 계정이 검증된 Google UID 와 연결된 경우
+//  - 일반 데이터 접근 = 관리자가 등록·활성화한 계정과 연결된 사용자(isMember)만 허용
+// ============================================================================
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // 1. 핵심 인증 함수 (인증 상태 검증)
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function hasUserProfile() {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+
+    function currentProfile() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function isActiveUser() {
+      return hasUserProfile()
+        && currentProfile().get('isActive', false) == true;
+    }
+
+    // External Edition: 이메일 기반 슈퍼관리자 없음 (하위 호환용 함수, 항상 false)
+    function isSuperAdminEmail() {
+      return false;
+    }
+
+    // 관리자가 등록한 user_accounts 문서가 현재 Google UID 와 연결되어 있고 활성 상태인지
+    function profileAccountId() {
+      return currentProfile().get('accountId', currentProfile().get('id', ''));
+    }
+    function linkedAccountPath(accountId) {
+      return /databases/$(database)/documents/user_accounts/$(accountId);
+    }
+    function isLinkedActiveAccount(accountId) {
+      return accountId is string && accountId != ''
+        && exists(linkedAccountPath(accountId))
+        && get(linkedAccountPath(accountId)).data.get('isActive', false) == true
+        && (get(linkedAccountPath(accountId)).data.get('authUid', '') == request.auth.uid
+          || get(linkedAccountPath(accountId)).data.get('linkedUid', '') == request.auth.uid);
+    }
+    // 검증된 Google 계정 + admin 역할 계정 연결 (프로필만으로는 관리자 권한을 얻을 수 없음)
+    function isLinkedAdminAccount() {
+      return isSignedIn()
+        && request.auth.token.get('email_verified', false) == true
+        && hasUserProfile()
+        && isLinkedActiveAccount(profileAccountId())
+        && get(linkedAccountPath(profileAccountId())).data.get('role', '') in ['admin', 'super_admin', '관리자'];
+    }
+
+    // ---- 최초 설치(부트스트랩) ----
+    function bootstrapOwnerPath() {
+      return /databases/$(database)/documents/system_bootstrap/owner;
+    }
+    function installPath() {
+      return /databases/$(database)/documents/system_settings/install;
+    }
+    function isBootstrapOwner() {
+      return isSignedIn()
+        && request.auth.token.get('email_verified', false) == true
+        && request.auth.token.get('email', '') != ''
+        && exists(bootstrapOwnerPath())
+        && get(bootstrapOwnerPath()).data.get('email', '').lower() == request.auth.token.email.lower();
+    }
+    // 설치 문서가 아직 없고, 같은 배치에서 본인 UID 로 설치 문서를 생성하는 경우에만 true
+    function isInstalling() {
+      return isBootstrapOwner()
+        && !exists(installPath())
+        && existsAfter(installPath())
+        && getAfter(installPath()).data.get('ownerUid', '') == request.auth.uid;
+    }
+
+    // 관리자가 등록·활성화한 계정과 연결된 사용자 (일반 데이터 접근 기준)
+    function isMember() {
+      return isSignedIn() && (isAdmin() || isActiveUser());
+    }
+
+    function isAdmin() {
+      return isLinkedAdminAccount()
+        || (
+          hasUserProfile()
+          && (
+            currentProfile().get('role', '') in ["super_admin", "admin"]
+            || currentProfile().get('isAdmin', false) == true
+          )
+        );
+    }
+
+    function isSiteWriter() {
+      return isActiveUser()
+        && (
+          currentProfile().get('role', '') in ["site_manager", "site_user", "inspector", "site", "supervisor"]
+          || currentProfile().get('safetyDutyRole', '') in ["supervisor", "safetyHealthManager", "generalManager", "riskAssessmentManager"]
+        );
+    }
+
+    function isSiteUser() {
+      return isSiteWriter();
+    }
+
+    function hasAllowedSite(siteId) {
+      return isActiveUser()
+        && currentProfile().get('allowedSiteIds', []) is list
+        && siteId in currentProfile().get('allowedSiteIds', []);
+    }
+
+    // Membership grants are independent of the user's writable session profile.
+    // The document key is the authenticated Firebase UID; the account must still be active and linked.
+    function isMembershipAdministrator() {
+      return isLinkedAdminAccount();
+    }
+
+    function membershipGrantPath() {
+      return /databases/$(database)/documents/workplace_memberships/$(request.auth.uid);
+    }
+
+    function membershipAccountPath(grant) {
+      return /databases/$(database)/documents/user_accounts/$(grant.accountId);
+    }
+
+    function membershipHasRole(grant, siteId) {
+      let sites = grant.get('sites', {});
+      let allowedRoles = ['generalManager', 'safetyHealthManager', 'supervisor', 'riskAssessmentManager', 'generalUser'];
+      return sites is map && siteId is string && siteId != ''
+        && (
+          sites.get(siteId, '') in allowedRoles
+          || sites.get('W' + siteId, '') in allowedRoles
+          || sites.get('W0' + siteId, '') in allowedRoles
+        );
+    }
+
+    function validMembershipAccount(grant, uid) {
+      let path = membershipAccountPath(grant);
+      return grant.get('authUid', '') == uid
+        && exists(path)
+        && get(path).data.get('isActive', false) == true
+        && get(path).data.get('role', '') == 'site'
+        && (
+          get(path).data.get('authUid', '') == uid
+          || get(path).data.get('linkedUid', '') == uid
+        );
+    }
+
+    // Administrator-issued pre-link plans are keyed by the existing application account.
+    // They cannot authorize access before a verified Google identity has been linked.
+    function membershipPlanPath(accountId) {
+      return /databases/$(database)/documents/workplace_memberships/$('pending:' + accountId);
+    }
+
+    function validMembershipPlanAccount(plan) {
+      let path = membershipAccountPath(plan);
+      return plan.get('email', '') is string
+        && plan.email != ''
+        && exists(path)
+        && get(path).data.get('isActive', false) == true
+        && get(path).data.get('role', '') == 'site'
+        && (
+          (get(path).data.get('googleEmail', '') is string
+            && get(path).data.get('googleEmail', '').lower() == plan.email)
+          || (get(path).data.get('authEmail', '') is string
+            && get(path).data.get('authEmail', '').lower() == plan.email)
+        );
+    }
+
+    function hasLinkedMembershipPlan(siteId) {
+      let accountId = currentProfile().get('accountId', currentProfile().get('id', ''));
+      let path = membershipPlanPath(accountId);
+      return accountId is string && accountId != ''
+        && exists(path)
+        && get(path).data.get('accountId', '') == accountId
+        && validMembershipPlanAccount(get(path).data)
+        && request.auth.token.get('email_verified', false) == true
+        && request.auth.token.get('firebase', {}).get('sign_in_provider', '') == 'google.com'
+        && request.auth.token.get('email', '').lower() == get(path).data.email
+        && (
+          get(membershipAccountPath(get(path).data)).data.get('authUid', '') == request.auth.uid
+          || get(membershipAccountPath(get(path).data)).data.get('linkedUid', '') == request.auth.uid
+        )
+        && membershipHasRole(get(path).data, siteId);
+    }
+
+    function hasWorkplaceMembership(siteId) {
+      return isSignedIn() && (
+        (exists(membershipGrantPath())
+          && validMembershipAccount(get(membershipGrantPath()).data, request.auth.uid)
+          && !exists(membershipPlanPath(get(membershipGrantPath()).data.accountId))
+          && membershipHasRole(get(membershipGrantPath()).data, siteId))
+        || (isActiveUser() && hasLinkedMembershipPlan(siteId))
+      );
+    }
+
+    match /workplace_memberships/{uid} {
+      allow read: if isMember();
+      allow create, update: if isMembershipAdministrator()
+        && request.resource.data.accountId is string
+        && request.resource.data.sites is map
+        && request.resource.data.sites.size() <= 300
+        && request.resource.data.updatedByUid == request.auth.uid
+        && (
+          (request.resource.data.keys().hasOnly(['accountId', 'authUid', 'sites', 'updatedAt', 'updatedByUid'])
+            && validMembershipAccount(request.resource.data, uid))
+          || (uid == 'pending:' + request.resource.data.accountId
+            && request.resource.data.keys().hasOnly(['accountId', 'email', 'sites', 'updatedAt', 'updatedByUid'])
+            && validMembershipPlanAccount(request.resource.data))
+        );
+      // Clear a plan's sites instead of deleting the plan, so an older UID grant cannot reappear.
+      allow delete: if isMembershipAdministrator() && !uid.matches('^pending:.*');
+    }
+
+    function canReadSite(siteId) {
+      return isAdmin()
+        || (isSiteWriter() && (
+            currentProfile().get('siteId', '') == siteId 
+            || currentProfile().get('workplaceId', '') == siteId 
+            || currentProfile().get('plantId', '') == siteId
+            || currentProfile().get('canonicalWorkplaceId', '') == siteId
+            || (siteId != '' && (
+                (currentProfile().get('siteId', '') != '' && (
+                    currentProfile().get('siteId', '') == ('W' + siteId)
+                    || ('W' + currentProfile().get('siteId', '')) == siteId
+                    || ('W0' + currentProfile().get('siteId', '')) == siteId
+                ))
+                || (currentProfile().get('canonicalWorkplaceId', '') != '' && (
+                    currentProfile().get('canonicalWorkplaceId', '') == siteId
+                    || ('W' + currentProfile().get('canonicalWorkplaceId', '')) == siteId
+                    || ('W0' + currentProfile().get('canonicalWorkplaceId', '')) == siteId
+                ))
+                || (currentProfile().get('workplaceId', '') != '' && (
+                    currentProfile().get('workplaceId', '') == ('W' + siteId)
+                    || ('W' + currentProfile().get('workplaceId', '')) == siteId
+                    || ('W0' + currentProfile().get('workplaceId', '')) == siteId
+                ))
+            ))
+        ))
+        || hasAllowedSite(siteId)
+        || hasWorkplaceMembership(siteId)
+        || (isActiveUser() && currentProfile().get('role', '') == "executive_viewer");
+    }
+
+    function canWriteSite(siteId) {
+      return isAdmin()
+        || (isSiteWriter() && (
+            currentProfile().get('siteId', '') == siteId 
+            || currentProfile().get('workplaceId', '') == siteId 
+            || currentProfile().get('plantId', '') == siteId
+            || currentProfile().get('canonicalWorkplaceId', '') == siteId
+            || (siteId != '' && (
+                (currentProfile().get('siteId', '') != '' && (
+                    currentProfile().get('siteId', '') == ('W' + siteId)
+                    || ('W' + currentProfile().get('siteId', '')) == siteId
+                    || ('W0' + currentProfile().get('siteId', '')) == siteId
+                ))
+                || (currentProfile().get('canonicalWorkplaceId', '') != '' && (
+                    currentProfile().get('canonicalWorkplaceId', '') == siteId
+                    || ('W' + currentProfile().get('canonicalWorkplaceId', '')) == siteId
+                    || ('W0' + currentProfile().get('canonicalWorkplaceId', '')) == siteId
+                ))
+                || (currentProfile().get('workplaceId', '') != '' && (
+                    currentProfile().get('workplaceId', '') == ('W' + siteId)
+                    || ('W' + currentProfile().get('workplaceId', '')) == siteId
+                    || ('W0' + currentProfile().get('workplaceId', '')) == siteId
+                ))
+            ))
+            || hasAllowedSite(siteId)
+            || hasWorkplaceMembership(siteId)
+        ));
+    }
+
+    // 4. 안전한 문서 ID 문자열 검사 (한글, 공백, 언더스코어 등 특수식 포함 허용)
+    function isValidId(id) {
+      return id is string 
+        && id.size() > 0 
+        && id.size() <= 128 
+        && !id.contains('/') 
+        && id != '.' 
+        && id != '..';
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    // 5. 안전보건 점검 이력(InspectionRecord)의 형식 검증기
+    function isValidInspection(data) {
+      return data.id is string;
+    }
+
+    // [USERS] 사용자 세션 가상 프로필 정보 저장소
+    // 프로필(users/{uid})이 관리자가 등록한 user_accounts 계정과 일치하는지 검증 (자기 승격 방지)
+    function dutyRoleMatches(p, acc) {
+      let pr = p.get('safetyDutyRole', 'generalUser');
+      let ar = acc.get('safetyDutyRole', 'generalUser');
+      return pr == 'generalUser' || pr == ar
+        || (pr == 'generalManager' && ar in ['general_manager', '안전보건총괄책임자'])
+        || (pr == 'safetyHealthManager' && ar in ['safety_health_manager', '안전보건관리담당자'])
+        || (pr == 'supervisor' && ar in ['관리감독자'])
+        || (pr == 'riskAssessmentManager' && ar in ['risk_assessment_manager', '위험성평가관리담당자', '위험성평가담당자']);
+    }
+    function profileMatchesLinkedAccount(p) {
+      let accountId = p.get('accountId', p.get('id', ''));
+      let acc = get(linkedAccountPath(accountId)).data;
+      return isLinkedActiveAccount(accountId)
+        && (
+          // admin 역할 계정: 검증된 Google 계정일 때만 관리자 프로필 허용
+          (acc.get('role', '') in ['admin', 'super_admin', '관리자']
+            && request.auth.token.get('email_verified', false) == true)
+          || (
+            p.get('role', '') in ['site', 'site_user', 'viewer', 'inspector']
+            && p.get('isAdmin', false) == false
+            && !(p.get('scope', 'workplace') == 'all')
+            && p.get('allowedSiteIds', []).size() == 0
+            && dutyRoleMatches(p, acc)
+            && (acc.get('siteId', '') != ''
+              ? p.get('siteId', '') == acc.get('siteId', '')
+              : p.get('siteName', '') == acc.get('siteName', ''))
+            && profileSiteFieldOk(p, 'siteId', acc)
+            && profileSiteFieldOk(p, 'workplaceId', acc)
+            && profileSiteFieldOk(p, 'plantId', acc)
+            && profileSiteFieldOk(p, 'canonicalWorkplaceId', acc)
+          )
+        );
+    }
+    // 프로필의 사업장 식별자는 비어 있거나, 관리자가 등록한 계정의 사업장 ID와 같아야 합니다.
+    // (사업장명만 맞추고 다른 사업장 ID를 넣어 타 사업장 데이터에 접근하는 것을 차단)
+    function profileSiteFieldOk(p, field, acc) {
+      let v = p.get(field, '');
+      return v == null || v == ''
+        || (acc.get('siteId', '') != '' && v == acc.get('siteId', ''))
+        || (acc.get('workplaceId', '') != '' && v == acc.get('workplaceId', ''))
+        || (acc.get('canonicalWorkplaceId', '') != '' && v == acc.get('canonicalWorkplaceId', ''));
+    }
+
+    match /users/{userId} {
+      allow read: if isMember() || (isMember() && request.auth.uid == userId);
+      allow create: if isAdmin()
+        || (isInstalling()
+          && request.auth.uid == userId
+          && incoming().get('role', '') == 'admin'
+          && incoming().get('id', '') is string)
+        || (
+          isSignedIn()
+          && request.auth.uid == userId
+          && incoming().get('isActive', false) == true
+          && profileMatchesLinkedAccount(incoming())
+        );
+      allow update: if isAdmin()
+        || (
+          isSignedIn()
+          && request.auth.uid == userId
+          && incoming().get('accountId', incoming().get('id', '')) == existing().get('accountId', existing().get('id', ''))
+          && incoming().get('isActive', true) == existing().get('isActive', true)
+          && profileMatchesLinkedAccount(incoming())
+        );
+      allow delete: if isAdmin();
+    }
+
+    // [SYSTEM BOOTSTRAP] 최초 설치 소유자 지정 문서 — Firebase 콘솔에서만 생성 (앱에서 쓰기 불가)
+    match /system_bootstrap/{docId} {
+      allow get: if docId == 'owner'
+        && isSignedIn()
+        && request.auth.token.get('email', '') != ''
+        && resource.data.get('email', '').lower() == request.auth.token.email.lower();
+      allow list, write: if false;
+    }
+
+    // [SYSTEM SETTINGS] install: 설치 완료 표시(공개 읽기, 1회 생성) / company: 회사명·로고 등(공개 읽기, 관리자 수정)
+    match /system_settings/{docId} {
+      allow get: if docId in ['install', 'company'];
+      allow list: if false;
+      allow create: if (docId == 'install'
+          && isBootstrapOwner()
+          && !exists(installPath())
+          && incoming().keys().hasOnly(['ownerUid', 'installedAt', 'version'])
+          && incoming().get('ownerUid', '') == request.auth.uid
+          && existsAfter(/databases/$(database)/documents/users/$(request.auth.uid)))
+        || (docId == 'company' && (isInstalling() || isAdmin()));
+      allow update: if docId == 'company' && isAdmin();
+      allow delete: if false;
+    }
+
+    // [CONNECTION TEST] 초기 부팅 시 정적 정합성 테스트 통로
+    match /test/connection {
+      allow read: if true; // Only non-sensitive connection validation is open to allow network check before login
+    }
+
+    // [USER ACCOUNTS] 원격 로그인 공용 사용자 계정
+    match /user_accounts/{accountId} {
+      // 구성원(관리자·활성 사용자)은 목록 조회 가능, 미연결 사용자는 본인 UID/Google 이메일과 일치하는 문서만 조회 가능
+      allow read: if isMember()
+        || (isSignedIn() && resource.data.get('authUid', '') == request.auth.uid)
+        || (isSignedIn()
+          && request.auth.token.get('email_verified', false) == true
+          && request.auth.token.get('email', '') != ''
+          && (resource.data.get('googleEmail', '') == request.auth.token.email
+            || resource.data.get('authEmail', '') == request.auth.token.email
+            || resource.data.get('email', '') == request.auth.token.email));
+      allow create: if isAdmin()
+        || (isInstalling()
+          && incoming().get('role', '') == 'admin'
+          && incoming().get('isActive', false) == true
+          && incoming().get('authUid', '') == request.auth.uid
+          && incoming().get('googleEmail', '') == request.auth.token.email);
+      allow delete: if isAdmin();
+      allow update: if isAdmin() || (
+        isSignedIn() && (
+          // 본인 계정 연동 및 로그인 시각 최신화 허용
+          existing().get('authUid', '') == request.auth.uid ||
+          (
+            (existing().get('authUid', null) == null
+              || (existing().get('authUid', '') == ''
+                && request.auth.token.get('email_verified', false) == true
+                && request.auth.token.get('firebase', {}).get('sign_in_provider', '') == 'google.com'
+                && incoming().get('authUid', '') == request.auth.uid
+                && existing().get('linkedUid', '') in ['', null, request.auth.uid]
+                && exists(membershipPlanPath(accountId))
+                && get(membershipPlanPath(accountId)).data.get('email', '') == request.auth.token.get('email', '').lower()
+              )) &&
+            'email' in request.auth.token &&
+            (
+              request.auth.token.email == existing().get('googleEmail', '') ||
+              request.auth.token.email == existing().get('authEmail', '') ||
+              request.auth.token.email == existing().get('email', '')
+            )
+          )
+        ) && (
+          // 일반 사용자는 관리자 권한 필드를 승격하거나 임의 변경 불가
+          incoming().get('role', 'site') == existing().get('role', 'site') &&
+          incoming().get('safetyDutyRole', 'generalUser') == existing().get('safetyDutyRole', 'generalUser') &&
+          incoming().get('siteId', '') == existing().get('siteId', '') &&
+          incoming().get('siteName', '') == existing().get('siteName', '') &&
+          incoming().get('isActive', true) == existing().get('isActive', true) &&
+          incoming().get('id', accountId) == accountId
+        )
+      );
+    }
+
+    // [CHECKLIST TEMPLATES] 체크리스트 평가 항목 양식 관리 경로
+    match /checklist_templates/{templateId} {
+      allow read: if isMember();
+      allow create, update, delete: if isAdmin();
+    }
+
+    // [INSPECTIONS] 안전 점검표 실제 수행 작성 일지 로그 경로
+    match /inspections/{inspectionId} {
+      allow read: if isMember();
+      allow create, update: if isMember();
+      allow delete: if isAdmin();
+    }
+
+    // [INSPECTION SUMMARIES] 점검 목록 및 대시보드 경량화 요약본 경로 (문항/답변/사진/서명 제외)
+    match /inspection_summaries/{summaryId} {
+      allow read: if isMember();
+      allow create, update: if isMember();
+      allow delete: if isAdmin();
+    }
+
+    // [INSPECTION REVISION HISTORY] 점검 완료기록 사후보완 및 개정 스냅샷 이력
+    match /inspection_revision_history/{revisionId} {
+      allow read: if isMember();
+      allow create: if isMember();
+      allow update, delete: if isAdmin();
+    }
+
+    // [INSPECTION AUDIT LOGS] 점검 완료기록 사후보완 및 변경 감사로그 (영구 보존)
+    match /inspection_audit_logs/{logId} {
+      allow read: if isMember();
+      allow create: if isMember();
+      allow update, delete: if false;
+    }
+
+    // [IMPROVEMENT ACTIONS] 개선조치 데이터 저장 경로 (정규 및 삭제된 문서 포함)
+    // Monthly-origin findings may be created by a linked site account only from a real, signed source cell.
+    function monthlyImprovementSourcePath(data) {
+      return /databases/$(database)/documents/monthly_checklist_records/$(data.sourceInspectionId);
+    }
+    function monthlyImprovementSourceMatches(data) {
+      let source = get(monthlyImprovementSourcePath(data)).data;
+      let month = source.get('monthlyData', {}).get(data.monthlySourceMonth, {});
+      let cell = month.get('results', {}).get(data.monthlySourceCell, {});
+      return source.get('id', '') == data.sourceInspectionId
+        && source.get('workplaceId', '') == data.workplaceId
+        && month.get('status', '') == 'completed'
+        && month.get('inspectorApproval', {}).get('status', '') == 'approved'
+        && month.get('inspectorApproval', {}).get('signedRecordHash', '') == data.monthlySourceHash
+        && data.monthlySourceHash is string && data.monthlySourceHash.size() > 0
+        && cell.get('result', '') == data.monthlySourceGrade
+        && cell.get('remarks', '') == data.requirement
+        && data.requirement is string && data.requirement.size() > 0;
+    }
+    function monthlyImprovementSiteAccess(siteId) {
+      return monthlyLinkedAccount() && (monthlyPrimarySite(siteId) || hasWorkplaceMembership(siteId));
+    }
+    function canCreateMonthlyImprovement(actionId) {
+      let d = incoming();
+      return d.get('sourceType', '') == 'monthlyChecklist'
+        && d.sourceInspectionId is string && d.monthlySourceCell is string
+        && d.monthlySourceMonth in ['1','2','3','4','5','6','7','8','9','10','11','12']
+        && d.monthlySourceGrade in ['△','X']
+        && d.id == actionId
+        && actionId == 'MC_' + d.sourceInspectionId + '_' + d.monthlySourceMonth + '_' + d.monthlySourceCell
+        && d.workplaceId is string && d.siteId == d.workplaceId && d.businessId == d.workplaceId
+        && monthlyImprovementSiteAccess(d.workplaceId)
+        && d.itemId == d.monthlySourceCell && d.sourceChecklistItemId == d.monthlySourceCell
+        && d.status == '접수' && d.createdBy == monthlyAccountId() && d.updatedBy == monthlyAccountId()
+        && d.get('isDeleted', false) == false
+        && d.selectedAnswer == (d.monthlySourceGrade == 'X' ? '미흡' : '보통')
+        && d.keys().hasOnly(['id','inspectionId','itemId','workplaceId','siteId','businessId','workplaceName','canonicalWorkplaceName','inspectionDate','quarter','division','subDivision','question','checklistQuestion','selectedAnswer','evaluationLabel','requirement','inspector','status','creationReason','sourceKey','sourceType','sourceInspectionType','sourceInspectionId','sourceChecklistItemId','monthlySourceMonth','monthlySourceGrade','monthlySourceHash','monthlySourceCell','createdAt','updatedAt','createdBy','updatedBy'])
+        && exists(monthlyImprovementSourcePath(d))
+        && monthlyImprovementSourceMatches(d);
+    }
+    match /improvement_actions/{actionId} {
+      // 1. 로그인된 모든 사용자가 안전하게 읽기 가능
+      allow read: if isMember();
+      
+      // 2. 관리자는 생성, 업데이트, 물리 삭제(완전삭제) 모두 가능
+      allow create: if isAdmin() || (isMember() && canCreateMonthlyImprovement(actionId));
+      allow delete: if isAdmin();
+
+      // Retain the existing update policy for historical non-monthly actions.
+      allow update: if isAdmin() || (isSiteUser() && (
+        existing().get('sourceType', '') != 'monthlyChecklist'
+        || (monthlyImprovementSiteAccess(existing().workplaceId)
+          && !incoming().diff(existing()).affectedKeys().hasAny(['id','workplaceId','siteId','businessId','sourceType','sourceInspectionId','sourceChecklistItemId','monthlySourceMonth','monthlySourceGrade','monthlySourceHash','monthlySourceCell','requirement']))
+      ));
+    }
+
+    // [NOTIFICATIONS] 알림 보관 수신함
+    match /notifications/{notificationId} {
+      allow read: if isMember();
+      allow create: if isMember();
+      allow update: if isMember();
+      allow delete: if isAdmin() || (isMember() && resource.data.userId == request.auth.token.email);
+    }
+
+    // [ESCALATION SETTINGS] 자동 에스컬레이션 임계치 및 통보처 설정
+    match /escalation_settings/{settingId} {
+      allow read: if isMember();
+      allow create, update, delete: if isAdmin();
+    }
+
+    // [DEADLINE CHANGE REQUESTS] 개선조치 기한 연장/변경 승인 요청서
+    match /deadline_change_requests/{requestId} {
+      allow read: if isMember();
+      allow create: if isMember();
+      allow update: if isAdmin() || isSiteUser();
+      allow delete: if isAdmin();
+    }
+
+    // [CORRECTIVE ACTION AUDIT LOGS] 개선조치 이행 감사 및 활동 트레일 이력 (Action History Audit Logs)
+    match /corrective_action_audit_logs/{logId} {
+      allow read: if isMember();
+      allow create: if isMember();
+      allow update, delete: if false; // 변조 방지 감사 이력은 영구 수정/삭제 불가 보장
+    }
+
+    // [DELETION LOGS] 개선조치 삭제 및 복원 트레일 로그 보존 경로 (correctiveActionDeletionLogs)
+    match /correctiveActionDeletionLogs/{logId} {
+      allow read, create: if isAdmin();
+      allow update, delete: if false; // 감사 보존 기록은 수정/삭제가 불가능해야 함
+    }
+
+    // [ADMIN DELETION LOGS] adminDeletionLogs 보완 경로
+    match /adminDeletionLogs/{logId} {
+      allow read, create: if isAdmin();
+      allow update, delete: if false;
+    }
+
+    // [WORKPLACE STATUS] 사업장 현황 및 설정 정보 (sites)
+    match /workplace_status/{workplaceId} {
+      allow read: if isMember();
+      allow create: if isMember() && (isAdmin() || (
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        incoming().get('siteName', '') == get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('siteName', '')
+      ) || (
+        isSiteWriter() && hasWorkplaceMembership(workplaceId) &&
+        incoming().get('siteId', '') == workplaceId
+      ));
+      allow update: if isMember() && (isAdmin() || (
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        existing().get('siteName', '') == get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('siteName', '') &&
+        incoming().get('siteName', '') == get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('siteName', '')
+      ) || (
+        isSiteWriter() && hasWorkplaceMembership(workplaceId) &&
+        existing().get('siteId', workplaceId) == workplaceId &&
+        incoming().get('siteId', '') == workplaceId &&
+        incoming().get('siteName', '') == existing().get('siteName', '')
+      ));
+      allow delete: if isAdmin();
+    }
+
+    // [CHECKLIST VERSIONS] 체크리스트 버전 정보
+    match /checklist_versions/{versionId} {
+      allow read: if isMember();
+      allow create, update, delete: if isAdmin();
+    }
+
+    // [CHECKLIST ITEM HISTORY] 체크리스트 평가 문항 변경 이력
+    match /checklist_item_history/{historyId} {
+      allow read: if isMember();
+      allow create, update, delete: if isAdmin();
+    }
+
+    // [INSPECTION SCHEDULES] 사업장별 점검 계획 일정 (2026년 3분기부터 수립 허용)
+    match /inspection_schedules/{scheduleId} {
+      allow read: if isMember();
+      allow create, update, delete: if isAdmin();
+    }
+
+    // [ACCIDENT RECORDS] 재해사고 이력 데이터 저장 경로
+    match /accident_records/{accidentId} {
+      allow read: if canReadSite(resource.data.get('siteId', resource.data.get('workplaceId', '')));
+      allow create: if canWriteSite(incoming().get('siteId', incoming().get('workplaceId', '')))
+        && incoming().get('createdByUid', '') == request.auth.uid
+        && incoming().get('updatedByUid', '') == request.auth.uid
+        && incoming().get('status', '') in ["draft", "registered", "under_review", "closed"];
+      allow update: if canWriteSite(existing().get('siteId', existing().get('workplaceId', '')))
+        && incoming().get('siteId', '') == existing().get('siteId', '')
+        && incoming().get('id', '') == accidentId
+        && incoming().get('updatedByUid', '') == request.auth.uid;
+      allow delete: if isAdmin();
+    }
+
+    // [LEGACY / ADDITIONAL COLLECTIONS] 기타 협업 관련 보조 데이터셋
+    match /workplaces/{id} { allow read: if isMember(); allow write: if isAdmin(); }
+    match /workplace_change_logs/{id} { allow read: if isMember(); allow create: if isAdmin(); allow update, delete: if false; }
+    match /evaluationPeriods/{id} { allow read: if isMember(); allow write: if isAdmin(); }
+    match /checklistTemplates/{id} { allow read: if isMember(); allow write: if isAdmin(); }
+    match /checklistCategories/{id} { allow read: if isMember(); allow write: if isAdmin(); }
+    match /checklistItems/{id} { allow read: if isMember(); allow write: if isAdmin(); }
+    match /inspectionAnswers/{id} { allow read: if isMember(); allow write: if isAdmin(); }
+    match /correctiveActions/{id} { allow read: if isMember(); allow write: if isAdmin(); }
+    match /actionHistory/{id} { allow read: if isMember(); allow write: if isAdmin(); }
+    match /riskControlPhotos/{id} { allow read: if isMember(); allow write: if isAdmin(); }
+    match /correctiveActionPhotos/{id} { allow read: if isMember(); allow write: if isAdmin(); }
+    match /migrationLogs/{id} { allow read: if isMember(); allow write: if isAdmin(); }
+
+    // [LEGAL INSPECTION & TRAINING MANAGEMENT SYSTEM]
+    // 법정 안전검사 대상설비
+    match /legal_inspection_assets/{assetId} {
+      allow read: if canReadSite(
+        resource.data.get('siteId', '')
+      );
+
+      allow create: if canWriteSite(
+          request.resource.data.get('siteId', '')
+        )
+        && request.resource.data.get('id', '') == assetId
+        && request.resource.data.get('createdByUid', '') == request.auth.uid
+        && request.resource.data.get('updatedByUid', '') == request.auth.uid;
+
+      allow update: if canWriteSite(
+          resource.data.get('siteId', '')
+        )
+        && request.resource.data.get('siteId', '') == resource.data.get('siteId', '')
+        && request.resource.data.get('id', '') == assetId
+        && request.resource.data.get('updatedByUid', '') == request.auth.uid;
+
+      allow delete: if isAdmin();
+    }
+
+    // 법정교육 대상자 대장
+    match /legal_training_records/{recordId} {
+      allow read: if canReadSite(
+        resource.data.get('siteId', '')
+      );
+
+      allow create: if canWriteSite(
+          request.resource.data.get('siteId', '')
+        )
+        && request.resource.data.get('id', '') == recordId
+        && request.resource.data.get('createdByUid', '') == request.auth.uid
+        && request.resource.data.get('updatedByUid', '') == request.auth.uid;
+
+      allow update: if canWriteSite(
+          resource.data.get('siteId', '')
+        )
+        && request.resource.data.get('siteId', '') == resource.data.get('siteId', '')
+        && request.resource.data.get('id', '') == recordId
+        && request.resource.data.get('updatedByUid', '') == request.auth.uid;
+
+      allow delete: if isAdmin();
+    }
+
+    // 법정검사 이력
+    match /legal_inspection_histories/{historyId} {
+      allow read: if canReadSite(
+        resource.data.get('siteId', '')
+      );
+
+      allow create: if canWriteSite(
+          request.resource.data.get('siteId', '')
+        )
+        && request.resource.data.get('id', '') == historyId
+        && request.resource.data.get('createdByUid', '') == request.auth.uid;
+
+      allow update: if false;
+      allow delete: if isAdmin();
+    }
+
+    // 법정교육 이력
+    match /legal_training_histories/{historyId} {
+      allow read: if canReadSite(
+        resource.data.get('siteId', '')
+      );
+
+      allow create: if canWriteSite(
+          request.resource.data.get('siteId', '')
+        )
+        && request.resource.data.get('id', '') == historyId
+        && request.resource.data.get('createdByUid', '') == request.auth.uid;
+
+      allow update: if false;
+      allow delete: if isAdmin();
+    }
+
+    // [SAFETY HEALTH GOALS MANAGEMENT SYSTEM]
+    match /safety_health_goal_plans/{planId} {
+      allow read: if isMember();
+      allow create: if canWriteSite(request.resource.data.get('siteId', '')) || isAdmin();
+      allow update: if canWriteSite(resource.data.get('siteId', '')) || isAdmin();
+      allow delete: if isAdmin();
+    }
+
+    match /safety_health_goal_histories/{historyId} {
+      allow read: if isMember();
+      allow create: if canWriteSite(request.resource.data.get('siteId', '')) || isAdmin();
+      allow update, delete: if isAdmin();
+    }
+
+    match /system_migrations/{migrationId} {
+      allow read: if isMember();
+      allow write: if isAdmin();
+    }
+
+    // [WORKPLACE SELF INSPECTION SYSTEM]
+    match /self_inspection_templates/{id} {
+      allow read: if isMember();
+      allow write: if isAdmin();
+    }
+    match /self_inspection_template_versions/{id} {
+      allow read: if isMember();
+      allow write: if isAdmin();
+    }
+    match /self_inspection_assignments/{id} {
+      allow read: if isMember();
+      allow write: if isAdmin();
+    }
+    match /self_inspection_records/{id} {
+      allow read: if isMember();
+      allow create: if canWriteSite(request.resource.data.get('siteId', '')) || isAdmin();
+      allow update: if (canWriteSite(resource.data.get('siteId', '')) || isAdmin())
+        && (
+          !(request.resource.data.get('inspectorApproval', null) != null && request.resource.data.get('generalManagerApproval', null) != null)
+          || (
+            request.resource.data.inspectorApproval.get('signerUid', '') != request.resource.data.generalManagerApproval.get('approverUid', '')
+            && request.resource.data.inspectorApproval.get('signerAuthUid', '') != request.resource.data.generalManagerApproval.get('approverAuthUid', '')
+          )
+        );
+      allow delete: if isAdmin();
+    }
+    match /self_inspection_actions/{id} {
+      allow read: if isMember();
+      allow create: if canWriteSite(request.resource.data.get('siteId', '')) || isAdmin();
+      allow update: if canWriteSite(resource.data.get('siteId', '')) || isAdmin();
+      allow delete: if isAdmin();
+    }
+    match /self_inspection_histories/{id} {
+      allow read: if isMember();
+      allow create: if isMember();
+      allow update, delete: if isAdmin();
+    }
+
+    // [SAFETY DAILY LOG SYSTEM]
+    function isValidWorkerCounts(data) {
+      return !('regularWorkerCount' in data) || (
+        data.get('regularWorkerCount', 0) is int && data.get('regularWorkerCount', 0) >= 0
+        && data.get('contractWorkerCount', 0) is int && data.get('contractWorkerCount', 0) >= 0
+        && data.get('mtTransportOperatorCount', 0) is int && data.get('mtTransportOperatorCount', 0) >= 0
+        && data.get('totalWorkerCount', 0) == (data.get('regularWorkerCount', 0) + data.get('contractWorkerCount', 0) + data.get('mtTransportOperatorCount', 0))
+      );
+    }
+
+    match /safety_manager_daily_logs/{id} {
+      allow read: if isMember();
+      allow create: if (canWriteSite(request.resource.data.get('siteId', '')) || isAdmin())
+        && isValidWorkerCounts(request.resource.data);
+      allow update: if (canWriteSite(resource.data.get('siteId', '')) || isAdmin())
+        && isValidWorkerCounts(request.resource.data);
+      allow delete: if isAdmin();
+    }
+    match /safety_daily_log_settings/{id} {
+      allow read: if isMember();
+      allow write: if isAdmin();
+    }
+    match /safety_daily_log_monthly_summaries/{id} {
+      allow read: if isMember();
+      allow write: if isAdmin() || isSiteUser();
+    }
+    match /safety_daily_log_histories/{id} {
+      allow read: if isMember();
+      allow create: if isMember();
+      allow update, delete: if isAdmin();
+    }
+
+    // [SYSTEM YEAR SETTINGS]
+    match /system_year_settings/{id} {
+      allow read: if isMember();
+      allow write: if isAdmin();
+    }
+
+    // [SAFETY NOTICES & WORK INSTRUCTIONS MODULE]
+    match /notices/{noticeId} {
+      allow read: if isMember();
+      allow create: if isAdmin();
+      allow update: if isAdmin();
+      allow delete: if isAdmin();
+    }
+
+    match /notice_receipts/{receiptId} {
+      allow read: if isMember();
+      allow create, update: if isMember();
+      allow delete: if isAdmin();
+    }
+
+    match /notice_user_receipts/{userReceiptId} {
+      allow read: if isAdmin()
+        || (
+          isSignedIn()
+          && resource.data.userUid == request.auth.uid
+        );
+
+      allow create: if isMember()
+        && request.resource.data.userUid == request.auth.uid
+        && request.resource.data.noticeId is string
+        && request.resource.data.noticeVersion is int
+        && request.resource.data.status in ["unread", "read", "confirmed"];
+
+      allow update: if isMember()
+        && resource.data.userUid == request.auth.uid
+        && request.resource.data.userUid == resource.data.userUid
+        && request.resource.data.noticeId == resource.data.noticeId
+        && request.resource.data.noticeVersion == resource.data.noticeVersion
+        && request.resource.data.status in ["read", "confirmed", "reconfirmationRequired"];
+
+      allow delete: if isAdmin();
+    }
+
+    match /notice_user_reads/{readId} {
+      allow read: if isMember();
+      allow create, update: if isMember();
+      allow delete: if isAdmin();
+    }
+
+    match /notice_tasks/{taskId} {
+      allow read: if isMember();
+      allow create: if isMember();
+      allow update: if isMember();
+      allow delete: if isAdmin();
+    }
+
+    match /notice_histories/{historyId} {
+      allow read: if isMember();
+      allow create: if isMember();
+      allow update, delete: if false; // 감사 보존 기록은 수정/삭제가 불가능
+    }
+
+    match /notice_summaries/{siteId} {
+      allow read: if isMember();
+      allow create, update: if isMember();
+      allow delete: if isAdmin();
+    }
+
+    match /notice_email_dispatches/{dispatchId} {
+      allow read: if isMember();
+      allow create, update, delete: if false; // 서버 Admin SDK 전용 (클라이언트 브라우저 직접 작성 차단)
+    }
+
+    // [INTEGRITY DIAGNOSIS & REPAIR MODULE]
+    match /integrity_diagnostic_runs/{id} {
+      allow read, write: if isAdmin();
+    }
+    match /integrity_issues/{id} {
+      allow read, write: if isAdmin();
+    }
+    match /integrity_repair_snapshots/{id} {
+      allow read, write: if isAdmin();
+    }
+    match /integrity_repair_logs/{id} {
+      allow read, write: if isAdmin();
+    }
+
+    // ============================================================================
+    // 평가문항 버전 관리 및 변경 감사 로그 (QUESTION SET VERSIONS & AUDIT LOGS)
+    // ============================================================================
+    match /question_set_versions/{versionId} {
+      allow read: if isMember();
+      allow write: if isAdmin();
+    }
+
+    match /question_change_logs/{logId} {
+      allow read: if isMember();
+      allow write: if isAdmin();
+    }
+
+    // [MONTHLY CHECKLIST] Use registered account roles, not client-writable session claims.
+    function monthlyAccountId() {
+      return currentProfile().get('accountId', currentProfile().get('id', ''));
+    }
+    function monthlyAccountPath() {
+      return /databases/$(database)/documents/user_accounts/$(monthlyAccountId());
+    }
+    function monthlyAccount() {
+      return get(monthlyAccountPath()).data;
+    }
+    function monthlyLinkedAccount() {
+      return isActiveUser()
+        && request.auth.token.get('email_verified', false) == true
+        && request.auth.token.get('firebase', {}).get('sign_in_provider', '') == 'google.com'
+        && monthlyAccountId() is string && monthlyAccountId() != ''
+        && exists(monthlyAccountPath())
+        && monthlyAccount().get('isActive', false) == true
+        && monthlyAccount().get('role', '') == 'site'
+        && (monthlyAccount().get('authUid', '') == request.auth.uid || monthlyAccount().get('linkedUid', '') == request.auth.uid)
+        && (monthlyAccount().get('googleEmail', '') == request.auth.token.get('email', '')
+          || monthlyAccount().get('authEmail', '') == request.auth.token.get('email', '')
+          || monthlyAccount().get('email', '') == request.auth.token.get('email', ''));
+    }
+    // External Edition: 기준 사업장 명칭 하드코딩 없음 (workplaces 컬렉션 기준)
+    function monthlyMasterName(siteId) {
+      return '';
+    }
+    function monthlyPrimarySite(siteId) {
+      let assigned = monthlyAccount().get('siteId', '');
+      let name = monthlyAccount().get('siteName', '');
+      return siteId is string && siteId != ''
+        && ((name != '' && name == monthlyMasterName(siteId))
+          || (name != '' && exists(/databases/$(database)/documents/workplaces/$(siteId))
+            && get(/databases/$(database)/documents/workplaces/$(siteId)).data.get('name', '') == name)
+          || ((name == '' || monthlyMasterName(siteId) == '') && assigned is string && assigned != ''
+            && (assigned == siteId || 'W' + assigned == siteId || 'W0' + assigned == siteId)));
+    }
+    // Only a verified Google identity linked to the specific registered admin account is accepted.
+    function monthlyNamedAdmin(accountId) {
+      let path = /databases/$(database)/documents/user_accounts/$(accountId);
+      return isSignedIn()
+        && request.auth.token.get('email_verified', false) == true
+        && request.auth.token.get('firebase', {}).get('sign_in_provider', '') == 'google.com'
+        && exists(path)
+        && get(path).data.get('isActive', false) == true
+        && get(path).data.get('role', '') in ['admin', 'super_admin', '관리자']
+        && (get(path).data.get('authUid', '') == request.auth.uid
+          || (get(path).data.get('authUid', '') in ['', null] && get(path).data.get('linkedUid', '') == request.auth.uid))
+        && request.auth.token.get('email', '') != ''
+        && (get(path).data.get('googleEmail', '') == request.auth.token.email
+          || get(path).data.get('authEmail', '') == request.auth.token.email
+          || get(path).data.get('email', '') == request.auth.token.email);
+    }
+    function monthlySiteAccess(siteId) {
+      return isMembershipAdministrator()
+        || (monthlyHeadOffice(siteId) && (monthlyNamedAdmin('admin01') || monthlyNamedAdmin('admin')))
+        || (monthlyLinkedAccount() && (monthlyPrimarySite(siteId) || hasWorkplaceMembership(siteId)));
+    }
+    function monthlyCanEdit(siteId) {
+      return monthlyHeadOffice(siteId) ? monthlyNamedAdmin('admin01') : monthlySiteAccess(siteId);
+    }
+    function monthlyGrantedManager(siteId) {
+      let plan = membershipPlanPath(monthlyAccountId());
+      let grant = membershipGrantPath();
+      return hasWorkplaceMembership(siteId)
+        && ((exists(plan) && get(plan).data.get('sites', {}).get(siteId, '') == 'generalManager')
+          || (!exists(plan) && exists(grant) && get(grant).data.get('sites', {}).get(siteId, '') == 'generalManager'));
+    }
+    function monthlyHeadOffice(siteId) {
+      return siteId is string && siteId != ''
+        && exists(/databases/$(database)/documents/workplaces/$(siteId))
+        && get(/databases/$(database)/documents/workplaces/$(siteId)).data.get('name', '').matches('^본사.*');
+    }
+    function monthlyApprover(siteId) {
+      return monthlyHeadOffice(siteId)
+        ? monthlyNamedAdmin('admin')
+        : (monthlyLinkedAccount() && (
+          (monthlyPrimarySite(siteId) && monthlyAccount().get('safetyDutyRole', '') in ['generalManager', 'general_manager', '안전보건총괄책임자'])
+          || monthlyGrantedManager(siteId)
+        ));
+    }
+    function monthlyIdentity(data, id) {
+      return data.id == id && data.workplaceId is string && data.workplaceId != ''
+        && data.templateId is string && data.year is int
+        && id == data.workplaceId + '_' + data.templateId + '_' + string(data.year);
+    }
+    function monthlyUnchangedIdentity() {
+      return incoming().id == existing().id && incoming().workplaceId == existing().workplaceId
+        && incoming().templateId == existing().templateId && incoming().year == existing().year;
+    }
+    match /monthly_checklist_templates/{id} {
+      allow read: if isMembershipAdministrator() || monthlyLinkedAccount() || monthlyNamedAdmin('admin01') || monthlyNamedAdmin('admin');
+      allow create, update, delete: if isMembershipAdministrator();
+    }
+    match /workplace_monthly_checklist_configs/{id} {
+      allow get: if (resource == null && (isMembershipAdministrator() || monthlyLinkedAccount() || monthlyNamedAdmin('admin01') || monthlyNamedAdmin('admin'))) || monthlySiteAccess(resource.data.workplaceId);
+      allow list: if monthlySiteAccess(resource.data.workplaceId);
+      allow create: if monthlySiteAccess(incoming().workplaceId)
+        && incoming().id == id && id == incoming().workplaceId + '_' + incoming().templateId;
+      allow update: if monthlySiteAccess(existing().workplaceId)
+        && incoming().id == existing().id && incoming().workplaceId == existing().workplaceId
+        && incoming().templateId == existing().templateId;
+      allow delete: if false;
+    }
+    match /monthly_checklist_records/{id} {
+      allow get: if (resource == null && (isMembershipAdministrator() || monthlyLinkedAccount() || monthlyNamedAdmin('admin01') || monthlyNamedAdmin('admin'))) || monthlySiteAccess(resource.data.workplaceId);
+      allow list: if monthlySiteAccess(resource.data.workplaceId);
+      allow create: if monthlyIdentity(incoming(), id) && monthlyCanEdit(incoming().workplaceId)
+        && incoming().approvalStatus == 'draft' && incoming().isLocked == false
+        && incoming().get('generalManagerAccountApproval', null) == null
+        && incoming().get('generalManagerApproval', null) == null
+        && incoming().get('revisionNumber', 0) == 0 && incoming().get('revisionHistory', []).size() == 0;
+      allow update: if monthlySiteAccess(existing().workplaceId) && monthlyIdentity(incoming(), id) && monthlyUnchangedIdentity()
+        && (
+          // Draft editing and submission cannot alter annual approval or revision history.
+          (existing().approvalStatus in ['draft', 'returned'] && existing().isLocked == false
+            && monthlyCanEdit(existing().workplaceId)
+            && incoming().approvalStatus == existing().approvalStatus && incoming().isLocked == false
+            && incoming().diff(existing()).affectedKeys().hasOnly(['monthlyData', 'updatedAt', 'updatedByUid']))
+          || (existing().approvalStatus in ['draft', 'returned'] && existing().isLocked == false
+            && monthlyCanEdit(existing().workplaceId)
+            && incoming().approvalStatus == 'pending_approval' && incoming().isLocked == false
+            && (monthlyHeadOffice(existing().workplaceId)
+              ? (incoming().submittedByUid == 'admin01' && incoming().submittedByAuthUid == request.auth.uid
+                && incoming().diff(existing()).affectedKeys().hasOnly(['approvalStatus','submittedAt','submittedByUid','submittedByAuthUid','submittedByName','updatedAt','updatedByUid']))
+              : incoming().diff(existing()).affectedKeys().hasOnly(['approvalStatus','submittedAt','submittedByUid','submittedByName','updatedAt','updatedByUid'])))
+          // Approve/return only by the designated workplace role (or HQ's own administrator).
+          || (existing().approvalStatus == 'pending_approval' && existing().isLocked == false
+            && monthlyApprover(existing().workplaceId) && incoming().approvalStatus == 'approved' && incoming().isLocked == true
+            && incoming().generalManagerAccountApproval.approverAuthUid == request.auth.uid
+            && incoming().generalManagerAccountApproval.status == 'approved'
+            && incoming().generalManagerAccountApproval.annualRevisionNumber == existing().get('revisionNumber', 0)
+            && (monthlyHeadOffice(existing().workplaceId)
+              ? (incoming().generalManagerAccountApproval.approverAccountId == 'admin' && existing().get('submittedByUid', '') == 'admin01'
+                && existing().get('submittedByAuthUid', '') is string && existing().get('submittedByAuthUid', '') != ''
+                && existing().get('submittedByAuthUid', '') != request.auth.uid)
+              : (isMembershipAdministrator() || incoming().generalManagerAccountApproval.approverAccountId == monthlyAccountId()))
+            && incoming().diff(existing()).affectedKeys().hasOnly(['approvalStatus','generalManagerAccountApproval','isLocked','returnedAt','returnReason','updatedAt','updatedByUid']))
+          || (existing().approvalStatus == 'pending_approval' && existing().isLocked == false
+            && monthlyApprover(existing().workplaceId) && incoming().approvalStatus == 'returned' && incoming().isLocked == false
+            && incoming().returnReason is string && incoming().returnReason != ''
+            && incoming().diff(existing()).affectedKeys().hasOnly(['approvalStatus','returnedAt','returnedByUid','returnReason','updatedAt','updatedByUid']))
+          || (existing().approvalStatus == 'approved' && existing().isLocked == true
+            && (monthlyHeadOffice(existing().workplaceId) ? monthlyNamedAdmin('admin') : (monthlyApprover(existing().workplaceId) || isMembershipAdministrator()))
+            && incoming().approvalStatus == 'draft' && incoming().isLocked == false
+            && incoming().revisionNumber == existing().get('revisionNumber', 0) + 1
+            && incoming().revisionHistory.size() == existing().get('revisionHistory', []).size() + 1
+            && incoming().get('generalManagerAccountApproval', null) == null && incoming().get('generalManagerApproval', null) == null
+            && incoming().diff(existing()).affectedKeys().hasOnly(['revisionNumber','isLocked','approvalStatus','revisionHistory','generalManagerAccountApproval','generalManagerApproval','updatedAt','updatedByUid']))
+        );
+      allow delete: if false;
+    }
+    match /monthly_checklist_audit_logs/{id} {
+      allow read: if monthlySiteAccess(resource.data.workplaceId);
+      allow create: if monthlySiteAccess(incoming().workplaceId)
+        && ((incoming().action == 'monthlyChecklistAccountApproved' && monthlyCanEdit(incoming().workplaceId))
+          || (incoming().action == 'annualChecklistAccountApproved' && monthlyApprover(incoming().workplaceId)));
+      allow update, delete: if false;
+    }
+
+    // ============================================================================
+    // [SAFETY CALENDAR] 안전보건캘린더 (신규 컬렉션 전용 규칙 — 기존 규칙은 변경하지 않음)
+    // 관리자 판정은 계정 아이디 문자열이 아니라, Google 인증(email_verified, google.com)으로
+    // 로그인한 Firebase UID가 user_accounts 의 관리자 계정(isActive, role)에 연결(authUid/linkedUid)되어
+    // 있는지를 서버(보안 규칙)에서 검증합니다. (admin, admin01 및 사용자관리에 등록된 전사 관리자 공통)
+    // ============================================================================
+    function calVerifiedGoogle() {
+      return isSignedIn()
+        && request.auth.token.get('email_verified', false) == true
+        && request.auth.token.get('firebase', {}).get('sign_in_provider', '') == 'google.com'
+        && request.auth.token.get('email', '') != '';
+    }
+    function calLinkedAccount(accountId) {
+      let path = /databases/$(database)/documents/user_accounts/$(accountId);
+      return accountId is string && accountId != ''
+        && exists(path)
+        && get(path).data.get('isActive', false) == true
+        && (get(path).data.get('authUid', '') == request.auth.uid
+          || (get(path).data.get('authUid', '') in ['', null] && get(path).data.get('linkedUid', '') == request.auth.uid))
+        && (get(path).data.get('googleEmail', '') == request.auth.token.email
+          || get(path).data.get('authEmail', '') == request.auth.token.email
+          || get(path).data.get('email', '') == request.auth.token.email);
+    }
+    function calLinkedAdmin() {
+      return calVerifiedGoogle()
+        && hasUserProfile()
+        && calLinkedAccount(monthlyAccountId())
+        && get(/databases/$(database)/documents/user_accounts/$(monthlyAccountId())).data.get('role', '') in ['admin', 'super_admin', '관리자'];
+    }
+    function calAdmin() {
+      return isMembershipAdministrator() || calLinkedAdmin();
+    }
+    function calSiteRead(siteId) {
+      return (siteId is string && siteId != '' && canReadSite(siteId)) || calAdmin();
+    }
+    // 사업장 일정 등록·수정: 해당 사업장 쓰기 권한 + 사용자관리의 업무 역할이 일반사용자가 아닌 경우
+    function calSiteWriter(siteId) {
+      return (
+        siteId is string && siteId != ''
+        && hasUserProfile()
+        && currentProfile().get('safetyDutyRole', 'generalUser') in ['generalManager', 'safetyHealthManager', 'supervisor', 'riskAssessmentManager']
+        && canWriteSite(siteId)
+      ) || calAdmin();
+    }
+    function calOwnAccount(accountId) {
+      return calVerifiedGoogle() && hasUserProfile() && monthlyAccountId() == accountId && calLinkedAccount(accountId);
+    }
+    function calActor() {
+      return incoming().get('updatedByUid', '') == request.auth.uid;
+    }
+
+    match /safety_calendar_events/{eventId} {
+      allow read: if isMember() && (
+        calAdmin()
+        || (resource.data.scope == 'site' && calSiteRead(resource.data.siteId))
+        || (resource.data.scope == 'personal' && resource.data.createdByUid == request.auth.uid)
+      );
+      allow create: if isMember() && eventId.size() <= 128
+        && incoming().id == eventId
+        && incoming().createdByUid == request.auth.uid && calActor()
+        && incoming().version == 1
+        && incoming().scope in ['company', 'site', 'personal']
+        && (
+          (incoming().scope == 'company' && calAdmin())
+          || (incoming().scope == 'site' && calSiteWriter(incoming().siteId))
+          || (incoming().scope == 'personal' && (isActiveUser() || calAdmin()))
+        );
+      allow update: if isMember() && calActor()
+        && incoming().id == existing().id
+        && incoming().scope == existing().scope
+        && incoming().siteId == existing().siteId
+        && incoming().createdByUid == existing().createdByUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().version == existing().version + 1
+        && (
+          (existing().scope == 'company' && calAdmin())
+          || (existing().scope == 'site' && calSiteWriter(existing().siteId))
+          || (existing().scope == 'personal' && existing().createdByUid == request.auth.uid)
+        );
+      // 이력 보존: 일정은 '취소' 상태로 관리하며, 개인 일정만 본인이 삭제할 수 있습니다.
+      allow delete: if isMember() && existing().scope == 'personal' && existing().createdByUid == request.auth.uid;
+    }
+
+    match /safety_calendar_event_targets/{targetId} {
+      allow read: if isMember() && (
+        calAdmin()
+        || (resource.data.audienceType == 'site' && calSiteRead(resource.data.siteId))
+        || (resource.data.audienceType == 'account' && calOwnAccount(resource.data.accountId))
+      );
+      allow create, update: if calAdmin()
+        && incoming().id == targetId
+        && targetId == incoming().eventId + '__' + (incoming().audienceType == 'account' ? 'a_' + incoming().accountId : 's_' + incoming().siteId)
+        && calActor();
+      allow delete: if false;
+    }
+
+    function calProgressAudienceOk(d) {
+      return (d.audienceType == 'site' && calSiteRead(d.siteId))
+        || (d.audienceType == 'account' && calOwnAccount(d.accountId))
+        || (d.audienceType == 'personal' && d.ownerUid == request.auth.uid);
+    }
+    // 완료 처리는 사업장 쓰기 권한자, '확인'만 하는 경우는 조회 권한자도 가능
+    function calProgressWriteOk(d, onlyConfirm) {
+      return calAdmin()
+        || (d.audienceType == 'site' && (onlyConfirm ? calSiteRead(d.siteId) : calSiteWriter(d.siteId)))
+        || (d.audienceType == 'account' && calOwnAccount(d.accountId))
+        || (d.audienceType == 'personal' && d.ownerUid == request.auth.uid);
+    }
+    match /safety_calendar_event_progress/{progressId} {
+      // 아직 생성되지 않은 문서 조회(resource == null)는 '없음'만 알려주므로 허용합니다.
+      allow read: if isMember() && (resource == null || calAdmin() || calProgressAudienceOk(resource.data));
+      allow create: if isMember()
+        && incoming().id == progressId
+        && progressId == incoming().eventId + '__' + (incoming().audienceType == 'personal' ? 'p_' + request.auth.uid : (incoming().audienceType == 'account' ? 'a_' + incoming().accountId : 's_' + incoming().siteId)) + '__' + incoming().occurrenceDate
+        && exists(/databases/$(database)/documents/safety_calendar_events/$(incoming().eventId))
+        && incoming().updatedByUid == request.auth.uid
+        && calProgressWriteOk(incoming(), incoming().completed == false);
+      allow update: if isMember()
+        && incoming().id == existing().id
+        && incoming().eventId == existing().eventId
+        && incoming().audienceType == existing().audienceType
+        && incoming().siteId == existing().siteId
+        && incoming().accountId == existing().accountId
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().occurrenceDate == existing().occurrenceDate
+        && incoming().updatedByUid == request.auth.uid
+        && calProgressWriteOk(existing(), !incoming().diff(existing()).affectedKeys().hasAny(['completed', 'completedAt', 'completedByUid', 'completedByName']));
+      allow delete: if false;
+    }
+
+    // 푸시 수신 기기: 본인 기기 정보만 조회·등록·해제 (메시징 토큰은 관리자도 조회 불가)
+    match /user_push_devices/{deviceDocId} {
+      allow read: if isSignedIn() && ((resource == null && deviceDocId.matches(request.auth.uid + '_.+')) || (resource != null && resource.data.uid == request.auth.uid));
+      allow create: if isMember()
+        && incoming().uid == request.auth.uid
+        && deviceDocId == request.auth.uid + '_' + incoming().deviceId
+        && incoming().token is string && incoming().token.size() < 4096;
+      allow update: if isMember()
+        && existing().uid == request.auth.uid
+        && incoming().uid == request.auth.uid
+        && incoming().deviceId == existing().deviceId;
+      allow delete: if isSignedIn() && existing().uid == request.auth.uid;
+    }
+
+    match /user_notification_preferences/{uid} {
+      allow read, delete: if isSignedIn() && request.auth.uid == uid;
+      allow create, update: if isSignedIn() && request.auth.uid == uid && incoming().uid == uid;
+    }
+
+    match /safety_calendar_notification_reads/{uid} {
+      allow read: if isSignedIn() && request.auth.uid == uid;
+      allow create, update: if isSignedIn() && request.auth.uid == uid && incoming().uid == uid;
+      allow delete: if false;
+    }
+
+    // 발송 이력·실행 상태: 서버(서비스 계정) 전용 기록. 본인 이력과 관리자 조회만 허용
+    match /safety_calendar_notification_logs/{logId} {
+      allow read: if isMember() && (calAdmin() || resource.data.uid == request.auth.uid);
+      allow write: if false;
+    }
+    match /safety_calendar_dispatch_state/{stateId} {
+      allow read: if calAdmin();
+      allow write: if false;
+    }
+    match /safety_calendar_settings/{settingId} {
+      allow read: if isMember();
+      allow write: if calAdmin() && incoming().updatedByUid == request.auth.uid;
+    }
+
+    // 글로벌 세이프티 가드: 임의 경로 쓰기 차단
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

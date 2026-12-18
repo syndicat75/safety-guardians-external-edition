@@ -1,0 +1,24 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "rewrites": [
+    {
+      "source": "/api/safety-calendar/:action(cron|push-test|ack)",
+      "destination": "/api/safety-calendar?action=:action"
+    },
+    {
+      "source": "/(.*)",
+      "destination": "/index.html"
+    }
+  ],
+  "functions": {
+    "api/safety-calendar.ts": {
+      "maxDuration": 60
+    }
+  },
+  "crons": [
+    {
+      "path": "/api/safety-calendar",
+      "schedule": "0 23 * * *"
+    }
+  ]
+}
